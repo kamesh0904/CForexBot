@@ -1,0 +1,453 @@
+CFOREXBOT - FILE GUIDE FOR A FOREX TRADER
+==========================================
+
+Purpose of this guide
+---------------------
+This guide explains the bot as a trading system rather than as a programming
+project. It describes what each file does, what part of a trade it controls,
+and whether a trader would normally edit it.
+
+
+HOW THE BOT MAKES AND MANAGES A TRADE
+=====================================
+
+1. The bot connects to the MetaTrader 5 terminal.
+2. It checks whether the forex market and an allowed trading session are open.
+3. It reads Weekly, Daily, H4, and H1 structure to decide the permitted bias.
+4. It uses EMA, RSI, and ATR on the working timeframes to look for an entry.
+5. It checks spread, account risk, cooldowns, correlated exposure, and the
+   liquidity/FVG signal before placing an order.
+6. The initial stop loss and take profit are based on ATR volatility.
+7. An open trade can be moved to breakeven and then trailed by ATR.
+8. A trade can also be closed after its maximum holding time or a trend reversal.
+9. Every important event is written to the log and trade journal.
+
+The MT5 terminal is always the final source of truth for actual open positions,
+fill prices, stop losses, take profits, and account equity.
+
+
+CORE TRADING FILES
+==================
+
+main.py
+-------
+This is the trading desk and main decision-maker.
+
+It repeatedly:
+- Checks the MT5 connection, account equity, market hours, and trading session.
+- Reads the multi-timeframe trend.
+- Selects SWING mode or SCALP mode.
+- Applies the spread, RSI, EMA, FVG, correlation, risk, and cooldown filters.
+- Opens qualifying BUY or SELL orders.
+- Manages open trades with breakeven, ATR trailing stops, trend exits, and
+  maximum holding-time exits.
+- Reconciles trades that were closed by SL, TP, the trader, or another process.
+- Responds to Telegram pause, resume, and close-all requests.
+
+Trader action:
+Normally run this file to start the bot. Do not edit it while the bot is running.
+
+
+config.py
+---------
+This is the bot's trading rulebook.
+
+Important settings include:
+- Risk per trade.
+- Daily loss limit and maximum account drawdown.
+- Minimum and maximum lot size.
+- Maximum number of open trades.
+- Maximum acceptable spread for each pair.
+- ATR stop-loss and take-profit multipliers.
+- RSI BUY and SELL thresholds.
+- Breakeven trigger, breakeven buffer, and ATR trailing distance.
+- Per-pair cooldown after a losing trade.
+- Maximum SWING and SCALP holding time.
+- Drawdown halt and reduced-risk recovery periods.
+- Correlation groups.
+- Symbols and candle refresh intervals.
+- Allowed forex sessions.
+
+Trader action:
+This is the main file to review when changing risk or strategy behaviour.
+Change one setting at a time and backtest before using it on a live account.
+
+
+.env
+----
+This private file contains the actual MT5 login, password, broker server,
+terminal location, Telegram bot token, and Telegram chat ID.
+
+Trader action:
+Never share this file. Never paste its contents into messages or upload it.
+
+
+.env.example
+------------
+This is a safe blank template showing which private settings are required.
+Copy it to a file named .env and replace the example values with real details.
+
+Trader action:
+It is safe to share this template only while it contains no real credentials.
+
+
+mt5_helpers.py
+--------------
+This is the bridge between the strategy and MetaTrader 5.
+
+It:
+- Connects and logs in to the configured MT5 terminal.
+- Downloads OHLC candle data requested by other parts of the bot.
+
+Trader meaning:
+If this bridge cannot connect or cannot receive candles, the bot cannot make
+reliable trading decisions.
+
+
+trend_engine.py
+---------------
+This is the higher-timeframe market-bias engine.
+
+It checks:
+- W1 for the broad market background.
+- D1 and H4 for swing direction.
+- H1 for the nearer-term direction.
+
+It classifies each timeframe as BULLISH, BEARISH, or NEUTRAL, then returns:
+- SWING_BUY
+- SWING_SELL
+- SCALP_BUY_ONLY
+- SCALP_SELL_ONLY
+- NO_TRADE
+
+It caches candles so the bot does not repeatedly request the same higher-
+timeframe data every few seconds.
+
+Trader meaning:
+This file decides which side of the market the bot is allowed to trade.
+
+
+indicators.py
+-------------
+This file calculates the technical tools used by the entry and risk logic:
+- EMA for directional structure.
+- RSI for entry momentum.
+- ATR for volatility-adjusted SL and TP distances.
+- Current spread in pips.
+
+Trader meaning:
+It converts raw candles into the measurements used to qualify an entry.
+
+
+strategy_liquidity_fvg.py
+-------------------------
+This is the liquidity sweep and Fair Value Gap confluence strategy.
+
+It looks for:
+- Higher-timeframe bullish or bearish structure.
+- A sweep of recent highs or lows.
+- A Fair Value Gap after the sweep.
+- Price retracing into that gap.
+- A rejection candle.
+- Possible entry, SL, TP, and reward-to-risk levels.
+
+In the main bot it is a soft filter:
+- An agreeing signal allows the trade.
+- NO_SETUP does not block the trade.
+- A signal in the opposite direction blocks the trade.
+
+Trader meaning:
+This prevents an EMA/RSI entry when a valid liquidity/FVG setup is actively
+pointing the other way.
+
+
+session_manager.py
+------------------
+This is the trading-hours filter.
+
+It identifies Sydney, Tokyo, London, and New York sessions, checks weekends,
+and applies the session permissions selected in config.py.
+
+Trader meaning:
+It stops new entries during disallowed or closed market periods. Existing
+positions can still be monitored and managed.
+
+
+risk_manager.py
+---------------
+This is the account protection circuit breaker.
+
+It monitors:
+- Equity at the start of the trading day.
+- Peak account equity.
+- Daily percentage loss.
+- Total drawdown from peak equity.
+
+When maximum drawdown is reached, new trades are stopped for the configured
+number of hours. The bot then resumes in recovery mode using a reduced lot-size
+multiplier for the configured recovery period.
+
+Trader meaning:
+It controls whether the bot is financially permitted to open another trade.
+It does not close existing positions merely because a risk limit is reached.
+
+
+execution.py
+------------
+This is the order dealer.
+
+It:
+- Checks the broker's permitted lot size and lot step.
+- Sends BUY and SELL market orders.
+- Places the initial SL and TP.
+- Closes open positions when instructed.
+- Modifies SL for breakeven and trailing-stop management.
+- Sends execution alerts to Telegram.
+
+Trader meaning:
+This file turns an approved signal into a real MT5 order.
+
+
+telegram_bot.py
+---------------
+This provides remote control through Telegram.
+
+Available commands:
+- /status   Shows balance, equity, PnL, and open positions.
+- /pause    Stops new entries while allowing open trades to be managed.
+- /resume   Allows new entries again.
+- /closeall Requests closure of every open MT5 position.
+- /journal  Shows the latest journal entries.
+
+/closeall requires a YES confirmation before the main bot acts on it.
+
+Trader action:
+Protect the Telegram token and chat ID. Treat /closeall like an emergency
+flatten-account button.
+
+
+trade_journal.py
+----------------
+This is the journal writer.
+
+It records OPEN and CLOSE events with information such as:
+- Symbol, side, mode, lot size, entry, and exit.
+- SL, TP, PnL, RSI, and multi-timeframe decision.
+- Exit reason and MT5 ticket.
+
+Trader meaning:
+It creates the structured record needed to review discipline and performance.
+
+
+logger_setup.py
+---------------
+This controls the bot's operational messages.
+
+It sends readable messages to the terminal and writes them to bot.log.
+
+Trader meaning:
+The journal tells you what trades occurred; the log explains what the bot was
+doing and why it accepted, rejected, modified, or closed something.
+
+
+LIVE STATE AND RECORD FILES
+===========================
+
+bot_state.json
+--------------
+This is the bot's short-term memory across restarts.
+
+For a tracked trade it can store:
+- Trading mode and direction.
+- Actual entry price and entry time.
+- Original SL and TP distances.
+- MTF decision and confidence.
+- MT5 position ticket.
+- Whether breakeven or trailing has activated.
+
+It also stores per-symbol loss cooldown expiry times.
+
+Trader action:
+Do not edit or delete this file while the bot is running. If its information
+does not match MT5, MT5 is the final source of truth.
+
+
+trade_journal.csv
+-----------------
+This is the readable trade-history spreadsheet produced by trade_journal.py.
+It can be opened in Excel for trade review, filtering, and performance analysis.
+
+Trader action:
+Back it up periodically. Avoid editing it while the bot is running.
+
+
+bot.log
+-------
+This is the detailed activity log.
+
+It includes:
+- Connection and reconnection messages.
+- Session, trend, and risk status.
+- Entry filters and rejected opportunities.
+- Order results, SL changes, exits, errors, and heartbeat messages.
+
+Trader action:
+Use this first when asking, "Why did the bot trade, skip, or stop?"
+The file can become large over time.
+
+
+BACKTESTING AND MARKET-DATA FILES
+=================================
+
+backtest.py
+-----------
+This replays exported candles through the EMA, RSI, ATR, breakeven, trailing,
+and exit logic without placing real trades.
+
+It reports:
+- Total trades, wins, losses, and win rate.
+- Average win, average loss, and average reward-to-risk.
+- Profit factor.
+- Maximum drawdown.
+- Longest losing streak.
+- Final simulated balance and net return.
+
+It can also save a summary as a CSV using the --output option.
+
+Important limitation:
+This is a simplified single-timeframe backtest. It does not fully reproduce
+live spreads, slippage, commissions, swap, multi-timeframe FVG replay, or the
+exact sequence of ticks inside each candle.
+
+
+export_candles.py
+-----------------
+This downloads candles from MT5 and saves them as CSV files.
+
+Example:
+py -3.10 export_candles.py EURUSD H1 500
+
+Trader meaning:
+Use this to prepare fresh historical data before running a backtest.
+
+
+EURUSD_D1_300_candles.csv
+-------------------------
+Approximately 300 Daily EURUSD candles for longer-term testing and analysis.
+
+
+EURUSD_H4_500_candles.csv
+-------------------------
+Approximately 500 four-hour EURUSD candles for swing-style testing.
+
+
+EURUSD_H1_500_candles.csv
+-------------------------
+Approximately 500 hourly EURUSD candles for shorter swing or intraday testing.
+
+
+USDCAD_H1_500_candles.csv
+-------------------------
+Approximately 500 hourly USDCAD candles for intraday testing.
+
+
+USDCAD_M15_500_candles.csv
+--------------------------
+Approximately 500 fifteen-minute USDCAD candles for scalp-style testing.
+
+
+LIQUIDITY/FVG MONITORING AND TEST FILES
+=======================================
+
+monitor_liquidity_fvg.py
+------------------------
+This continuously scans the configured symbols and prints a message only when
+their liquidity/FVG status changes.
+
+Trader meaning:
+Use it as a signal monitor. It does not place trades.
+
+
+test_liquidity_fvg.py
+---------------------
+This takes one current liquidity/FVG reading for every configured pair and
+prints the direction, bias, sweep, FVG zone, entry, SL, TP, and reason.
+
+Trader meaning:
+Use it to inspect what the FVG strategy currently sees. It does not trade.
+
+
+test_optimization.py
+--------------------
+This is an automated safety and regression test suite.
+
+It checks:
+- Removal of stale bot state.
+- Cooldown persistence.
+- Correlation filtering.
+- Candle caching.
+- Drawdown halt and recovery mode.
+- SL modification requests.
+- Telegram close-all confirmation.
+
+Trader meaning:
+Run this after code changes to make sure key protections still behave correctly:
+py -3.10 -m unittest -v test_optimization.py
+
+
+PROJECT SUPPORT FILES
+=====================
+
+requirements.txt
+----------------
+This lists the exact versions of the software packages the bot expects,
+including MetaTrader5, pandas, numpy, python-dotenv, and requests.
+
+Trader meaning:
+It keeps the bot's software environment consistent between installations.
+
+
+.gitignore
+----------
+This prevents private or temporary files from being included in source-control
+backups. It excludes .env, bot_state.json, log files, and Python cache files.
+
+Trader meaning:
+It helps prevent credentials and live state from being shared accidentally.
+
+
+.vscode/settings.json
+---------------------
+This tells the Visual Studio Code editor to use the system Python environment.
+It does not change the trading strategy.
+
+
+__pycache__ folder and .pyc files
+--------------------------------
+These are automatically generated Python speed-up files.
+
+Trader action:
+Ignore them. They contain no trading settings or trade history and can be
+regenerated automatically.
+
+
+SAFE OPERATING CHECKLIST
+========================
+
+Before running:
+1. Confirm MT5 is connected to the intended DEMO or LIVE account.
+2. Verify the account number and broker server.
+3. Review risk, spread, session, and symbol settings in config.py.
+4. Confirm there are no unexpected manual positions in MT5.
+5. Run the automated tests after any code change.
+6. Backtest strategy-setting changes on fresh candle data.
+7. Start on a demo account and observe real SL, TP, breakeven, trailing, and
+   Telegram behaviour before considering live use.
+
+While running:
+1. Do not edit .env, bot_state.json, or core Python files.
+2. Treat MT5 as the final authority for open positions.
+3. Use bot.log to investigate behaviour.
+4. Use trade_journal.csv for performance review.
+5. Remember that /pause blocks new entries but continues managing open trades.
+
